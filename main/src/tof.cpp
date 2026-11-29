@@ -5,6 +5,7 @@
 
 static const char* TAG = "TOF";
 
+
 ToFManager::ToFManager(const ToFBusConfig &busCfg, const ToFSensorConfig sensorCfgs[NUM_SENSORS])
     : m_busCfg(busCfg) {
     for (int i = 0; i < NUM_SENSORS; i++) {

@@ -40,6 +40,8 @@ public:
 
     bool init();
     void update();
+    bool resetAll();
+    bool resetSensor(int idx);
 
     uint16_t getDistanceMM(int idx) const;
     uint8_t isOnline(int idx) const;

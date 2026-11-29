@@ -53,7 +53,7 @@ void RobotController::driveAuto() {
     uint16_t hardDist = m_collision->config.hardStopDist_mm;
 
     int64_t actualLeftEncoderValue = m_robot->motorLeft->getSignedEncoderValue();
-    int64_t actualRightEncoderValue = m_robot->motorLeft->getSignedEncoderValue();
+    int64_t actualRightEncoderValue = m_robot->motorRight->getSignedEncoderValue();
     if (slowDist <= hardDist + 20) slowDist = hardDist + 20;
 
     switch(m_makingAction){
@@ -65,7 +65,7 @@ void RobotController::driveAuto() {
             }
         }
         return;
-        
+
         case 2: //turn right
         if(actualLeftEncoderValue-m_valueBuffer > 200){
             m_robot->forward();
@@ -158,7 +158,7 @@ void RobotController::driveAuto() {
             m_robot->backward();
             m_makingAction = 5;
             return;
-            
+
             case BUMPER_BOTH:
             //OBSTACLE IN FRONT, NEED TO REVERSE, AND TURN SOMEWHERE
             m_valueBuffer = actualRightEncoderValue;

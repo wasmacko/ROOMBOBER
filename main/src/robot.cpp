@@ -109,10 +109,16 @@ uint8_t Robot::stopped() {
 
 void Robot::turnLeft() {
     if (motorLeft) motorLeft->stop();
-    if (motorRight) motorRight->backward();
+    if (motorRight) {
+        motorRight->backward();
+        motorRight->start();
+    }
 }
 
 void Robot::turnRight() {
-    if (motorLeft) motorLeft->forward();
+    if (motorLeft) {
+        motorLeft->forward();
+        motorLeft->start();
+    }
     if (motorRight) motorRight->stop();
 }

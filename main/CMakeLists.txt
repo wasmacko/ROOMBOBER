@@ -11,6 +11,7 @@ idf_component_register(
         "src/collision.cpp"
         "src/controller.cpp"
         "src/odometry.cpp"
+        "src/spatialmap.cpp"
     INCLUDE_DIRS
         "include"
     REQUIRES
