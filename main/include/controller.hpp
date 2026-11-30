@@ -39,6 +39,15 @@ public:
     uint32_t reverseDuration_ms = 350;
     uint32_t turnDuration_ms    = 450;
 
+    // Gettery diagnostyczne dla WebServera
+    uint8_t getMakingAction() const { return m_makingAction; }
+    const char* getActionName() const;
+    uint8_t getFoundWall() const { return m_foundWall; }
+    int64_t getValueBuffer() const { return m_valueBuffer; }
+    bool isTurnRightNext() const { return m_turnRightNext; }
+    bool isManualColLatched() const { return m_manualColLatched; }
+    CollisionSide getLastHitSide() const { return m_lastHitSide; }
+
 private:
     void driveAuto();
     void decideTurnDirection();
@@ -53,4 +62,5 @@ private:
     bool m_manualColLatched = false;
     int64_t m_valueBuffer = 0;  //buffer for data
     uint8_t m_makingAction = 0; //0-no action, 1-turn left, 2-turn right,3-rotate left, 4-rotate right, 5-backward to left, 6-backward to right
+    uint8_t m_foundWall = 0;
 };

@@ -7,11 +7,14 @@
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
+#include <cstdarg>
 #include "esp_log.h"
 #include "esp_http_server.h"
 #include "esp_wifi.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/portmacro.h"
 
 extern volatile uint8_t autoMode;
 extern volatile uint8_t mappingEnabled;
@@ -32,6 +35,57 @@ struct __attribute__((packed)) MapBinaryHeader {
     float    robotTheta_rad;
 };
 
+/* =========================================================================
+ * BUFOR KOŁOWY NA LOGI SERIAL / ESP_LOG (4 KB)
+ * ========================================================================= */
+static constexpr size_t LOG_BUF_SIZE = 4096;
+static char s_logBuf[LOG_BUF_SIZE];
+static size_t s_logHead = 0;
+static size_t s_logCount = 0;
+static portMUX_TYPE s_logMux = portMUX_INITIALIZER_UNLOCKED;
+static vprintf_like_t s_origVprintf = nullptr;
+
+static void logBufAppend(const char* data, int len) {
+    if (len <= 0) return;
+    portENTER_CRITICAL(&s_logMux);
+    for (int i = 0; i < len; i++) {
+        s_logBuf[s_logHead] = data[i];
+        s_logHead = (s_logHead + 1) % LOG_BUF_SIZE;
+        if (s_logCount < LOG_BUF_SIZE) s_logCount++;
+    }
+    portEXIT_CRITICAL(&s_logMux);
+}
+
+static int webLogVprintfHook(const char* fmt, va_list args) {
+    char tmp[256];
+    va_list argsCopy;
+    va_copy(argsCopy, args);
+    int len = vsnprintf(tmp, sizeof(tmp), fmt, argsCopy);
+    va_end(argsCopy);
+
+    if (len > 0) {
+        logBufAppend(tmp, (len < (int)sizeof(tmp)) ? len : (int)sizeof(tmp) - 1);
+    }
+    return s_origVprintf ? s_origVprintf(fmt, args) : vprintf(fmt, args);
+}
+
+void webLog(const char* fmt, ...) {
+    char tmp[256];
+    va_list args;
+    va_start(args, fmt);
+    int len = vsnprintf(tmp, sizeof(tmp), fmt, args);
+    va_end(args);
+
+    if (len > 0) {
+        int safeLen = (len < (int)sizeof(tmp)) ? len : (int)sizeof(tmp) - 1;
+        logBufAppend(tmp, safeLen);
+        fwrite(tmp, 1, safeLen, stdout);
+    }
+}
+
+/* =========================================================================
+ * STRONA HTML + JS
+ * ========================================================================= */
 static const char INDEX_HTML[] = R"rawliteral(
 <!DOCTYPE html><html lang='pl'><head><meta charset='UTF-8'>
 <meta name='viewport' content='width=device-width, initial-scale=1.0'>
@@ -67,6 +121,11 @@ th,td{padding:5px;text-align:center;border-bottom:1px solid #2c2c2c;}
 #mapCanvas{background:#22252a;border:2px solid #444;border-radius:6px;max-width:100%;height:auto;image-rendering:pixelated;}
 .legend{display:flex;justify-content:center;gap:14px;font-size:12px;margin:6px 0;flex-wrap:wrap;}
 .dot{display:inline-block;width:12px;height:12px;border-radius:2px;vertical-align:middle;margin-right:4px;}
+.pills{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin:6px 0;}
+.pill{padding:4px 9px;border-radius:5px;font-size:12px;background:#2a2a2a;color:#888;border:1px solid #3a3a3a;}
+.pill.active{background:#00e676;color:#121212;font-weight:bold;border-color:#00e676;}
+.pill.active-warn{background:#ff9100;color:#121212;font-weight:bold;border-color:#ff9100;}
+#serialBox{background:#0a0a0a;color:#00e676;font-family:monospace;font-size:12px;text-align:left;padding:10px;border-radius:6px;border:1px solid #333;height:220px;overflow-y:auto;white-space:pre-wrap;word-break:break-all;margin:8px 0 0;}
 </style></head><body>
 
 <h2>ROOMBOBER - Panel SLAM &amp; Diagnostyki</h2>
@@ -232,6 +291,52 @@ th,td{padding:5px;text-align:center;border-bottom:1px solid #2c2c2c;}
         <tr><td>Środek (1)</td><td><input id="x1" type="number" step="1"></td><td><input id="y1" type="number" step="1"></td><td><input id="a1" type="number" step="1"></td><td><button class="btn-sm" onclick="saveCfg(1)">Zapisz</button></td></tr>
         <tr><td>Prawy (2)</td><td><input id="x2" type="number" step="1"></td><td><input id="y2" type="number" step="1"></td><td><input id="a2" type="number" step="1"></td><td><button class="btn-sm" onclick="saveCfg(2)">Zapisz</button></td></tr>
     </table>
+</div>
+
+<div class="panel">
+    <h3>Debug Kontrolera: Stany FSM, Case'y Akcji &amp; Statusy</h3>
+    <div style="font-size:12px;color:#aaa;margin-bottom:4px;">RobotState (FSM):</div>
+    <div class="pills" id="fsmPills">
+        <span class="pill" data-s="IDLE">0: IDLE</span>
+        <span class="pill" data-s="MANUAL">1: MANUAL</span>
+        <span class="pill" data-s="AUTO_DRIVE">2: AUTO_DRIVE</span>
+        <span class="pill" data-s="AVOID_REVERSE">3: AVOID_REVERSE</span>
+        <span class="pill" data-s="AVOID_TURN">4: AVOID_TURN</span>
+        <span class="pill" data-s="BLOCKED_STOP">5: BLOCKED_STOP</span>
+    </div>
+    <div style="font-size:12px;color:#aaa;margin:8px 0 4px;">m_makingAction (case w driveAuto):</div>
+    <div class="pills" id="actPills">
+        <span class="pill" data-a="0">0: BRAK</span>
+        <span class="pill" data-a="1">1: TURN_L</span>
+        <span class="pill" data-a="2">2: TURN_R</span>
+        <span class="pill" data-a="3">3: ROT_L</span>
+        <span class="pill" data-a="4">4: ROT_R</span>
+        <span class="pill" data-a="5">5: BACK_L</span>
+        <span class="pill" data-a="6">6: BACK_R</span>
+    </div>
+    <div class="cards" style="margin-top:10px;">
+        <div class="card"><b>Strategia</b><div id="dbgStrat" class="val" style="font-size:15px;">--</div></div>
+        <div class="card"><b>Akcja (case)</b><div id="dbgAct" class="val" style="font-size:15px;">--</div></div>
+        <div class="card"><b>m_valueBuffer</b><div id="dbgVBuf" class="val" style="font-size:18px;">0</div></div>
+        <div class="card">
+            <b>Flagi statusu</b>
+            <div style="font-size:12px;margin-top:4px;line-height:1.6;">
+                Wall: <b id="dbgWall">0</b> | NextTurn: <b id="dbgTurn">--</b><br>
+                ManLatch: <b id="dbgLatch">0</b> | LastHit: <b id="dbgHit">--</b>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="panel">
+    <h3>Serial Monitor (Logi ESP32 na żywo)</h3>
+    <div class="cfg-row" style="margin-top:0;margin-bottom:6px;">
+        <label><input type="checkbox" id="serAutoScroll" checked> Auto-przewijanie</label>
+        <label><input type="checkbox" id="serPause"> Pauza</label>
+        <button class="btn-sm" onclick="pollLogs(true)">Odśwież</button>
+        <button class="btn-sm btn-red" onclick="clearLogs()">Wyczyść</button>
+    </div>
+    <pre id="serialBox">Oczekiwanie na logi...</pre>
 </div>
 
 <script>
@@ -500,14 +605,53 @@ function pollTelemetry() {
         document.getElementById('encR').innerText = lastEncR;
         document.getElementById('mL_st').innerText = d.mot[0] ? (d.mot[1] ? 'TYŁ' : 'PRZÓD') : 'STOP';
         document.getElementById('mR_st').innerText = d.mot[2] ? (d.mot[3] ? 'PRZÓD' : 'TYŁ') : 'STOP';
+
+        // Debug kontrolera: case'y, stany i statusy
+        document.getElementById('dbgStrat').innerText = d.ctrl.stratName;
+        document.getElementById('dbgAct').innerText = d.ctrl.actName;
+        document.getElementById('dbgVBuf').innerText = d.ctrl.vBuf;
+        document.getElementById('dbgWall').innerText = d.ctrl.wall ? 'TAK (1)' : 'NIE (0)';
+        document.getElementById('dbgTurn').innerText = d.ctrl.tRight ? 'PRAWO' : 'LEWO';
+        document.getElementById('dbgLatch').innerText = d.ctrl.mLatch ? 'TAK' : 'NIE';
+        document.getElementById('dbgHit').innerText = SIDE_NAMES[d.ctrl.lastHit] || 'BRAK';
+
+        document.querySelectorAll('#fsmPills .pill').forEach(p => {
+            p.classList.toggle('active', p.dataset.s === d.fsm);
+        });
+        document.querySelectorAll('#actPills .pill').forEach(p => {
+            let isCur = parseInt(p.dataset.a) === d.ctrl.act;
+            p.classList.toggle('active-warn', isCur && d.ctrl.act > 0);
+            p.classList.toggle('active', isCur && d.ctrl.act === 0);
+        });
     }).catch(()=>{});
+}
+
+function pollLogs(force) {
+    if (!force && document.getElementById('serPause').checked) return;
+    fetch('/api/logs').then(r => r.text()).then(txt => {
+        const box = document.getElementById('serialBox');
+        if (box.textContent !== txt) {
+            box.textContent = txt || '(brak logów)';
+            if (document.getElementById('serAutoScroll').checked) {
+                box.scrollTop = box.scrollHeight;
+            }
+        }
+    }).catch(() => {});
+}
+
+function clearLogs() {
+    fetch('/api/logs_clear').then(() => {
+        document.getElementById('serialBox').textContent = '(wyczyszczono)';
+    });
 }
 
 window.onload = function() {
     pollTelemetry();
     pollMap(true);
+    pollLogs(true);
     setInterval(pollTelemetry, 200);
     setInterval(() => pollMap(false), 500);
+    setInterval(() => pollLogs(false), 500);
     document.getElementById('mapEn').addEventListener('change', () => {
         let en = document.getElementById('mapEn').checked ? 1 : 0;
         fetch(`/api/map_cfg?en=${en}`)
@@ -611,6 +755,9 @@ function resetOdom() {
 </script></body></html>
 )rawliteral";
 
+/* =========================================================================
+ * HANDLERY HTTP
+ * ========================================================================= */
 static esp_err_t root_get_handler(httpd_req_t *req) {
     httpd_resp_set_type(req, "text/html");
     return httpd_resp_send(req, INDEX_HTML, HTTPD_RESP_USE_STRLEN);
@@ -701,7 +848,7 @@ static esp_err_t api_map_clear_handler(httpd_req_t *req) {
 }
 
 static esp_err_t api_tof_get_handler(httpd_req_t *req) {
-    static char buf[1792];
+    static char buf[2048];
     uint16_t d[3] = {0, 0, 0};
     uint8_t ok[3] = {0, 0, 0};
     ToFSensorConfig c[3] = {};
@@ -742,14 +889,22 @@ static esp_err_t api_tof_get_handler(httpd_req_t *req) {
         en[5]  = collision->config.tofHardStopEnabled ? 1 : 0;
     }
 
-    const char* fsmState = controller ? controller->getStateName() : "N/A";
-    uint8_t strat = controller ? static_cast<uint8_t>(controller->strategy) : 0;
-    uint32_t revMs = controller ? controller->reverseDuration_ms : 350;
-    uint32_t trnMs = controller ? controller->turnDuration_ms : 450;
-    double cSpd = controller ? controller->cruiseSpeed  : 0.55;
-    double sSpd = controller ? controller->slowSpeed    : 0.35;
-    double rSpd = controller ? controller->reverseSpeed : 0.45;
-    double tSpd = controller ? controller->turnSpeed    : 0.45;
+    const char* fsmState  = controller ? controller->getStateName() : "N/A";
+    uint8_t strat         = controller ? static_cast<uint8_t>(controller->strategy) : 0;
+    const char* stratName = controller ? controller->getStrategyName() : "N/A";
+    uint8_t actId         = controller ? controller->getMakingAction() : 0;
+    const char* actName   = controller ? controller->getActionName() : "N/A";
+    uint8_t foundWall     = controller ? controller->getFoundWall() : 0;
+    long long vBuf        = controller ? (long long)controller->getValueBuffer() : 0;
+    uint8_t tRight        = controller ? (controller->isTurnRightNext() ? 1 : 0) : 0;
+    uint8_t mLatch        = controller ? (controller->isManualColLatched() ? 1 : 0) : 0;
+    uint8_t lastHit       = controller ? static_cast<uint8_t>(controller->getLastHitSide()) : 0;
+    uint32_t revMs        = controller ? controller->reverseDuration_ms : 350;
+    uint32_t trnMs        = controller ? controller->turnDuration_ms : 450;
+    double cSpd           = controller ? controller->cruiseSpeed  : 0.55;
+    double sSpd           = controller ? controller->slowSpeed    : 0.35;
+    double rSpd           = controller ? controller->reverseSpeed : 0.45;
+    double tSpd           = controller ? controller->turnSpeed    : 0.45;
 
     RobotPose pose{};
     OdometryConfig oCfg{};
@@ -781,7 +936,9 @@ static esp_err_t api_tof_get_handler(httpd_req_t *req) {
         "\"dist\":[%u,%u,%u],\"ok\":[%u,%u,%u],"
         "\"enc\":[%lld,%lld],\"mot\":[%u,%u,%u,%u],"
         "\"col\":{\"bL\":%u,\"bR\":%u,\"side\":%u,\"isSlow\":%u,\"hard\":%u,\"slow\":%u,\"conf\":%lu,\"en\":[%u,%u,%u,%u,%u,%u]},"
-        "\"ctrl\":{\"strat\":%u,\"rev\":%lu,\"trn\":%lu,\"cSpd\":%.2f,\"sSpd\":%.2f,\"rSpd\":%.2f,\"tSpd\":%.2f},"
+        "\"ctrl\":{\"strat\":%u,\"stratName\":\"%s\",\"act\":%u,\"actName\":\"%s\","
+        "\"wall\":%u,\"vBuf\":%lld,\"tRight\":%u,\"mLatch\":%u,\"lastHit\":%u,"
+        "\"rev\":%lu,\"trn\":%lu,\"cSpd\":%.2f,\"sSpd\":%.2f,\"rSpd\":%.2f,\"tSpd\":%.2f},"
         "\"odom\":{\"x\":%.1f,\"y\":%.1f,\"th\":%.1f,\"dist\":%.1f,\"vel\":%.1f,\"wVel\":%.1f,"
         "\"dia\":%.1f,\"base\":%.1f,\"tL\":%.1f,\"tR\":%.1f,\"invL\":%u,\"invR\":%u},"
         "\"map\":{\"w\":%d,\"h\":%d,\"cell\":%.1f,\"en\":%u,\"free\":%lu,\"occ\":%lu,\"unk\":%lu,\"mem\":%u,\"psram\":%u},"
@@ -792,7 +949,9 @@ static esp_err_t api_tof_get_handler(httpd_req_t *req) {
         encL, encR, mL_on, mL_dir, mR_on, mR_dir,
         bL, bR, cSide, isSlow, hardMm, slowMm, (unsigned long)confMs,
         en[0], en[1], en[2], en[3], en[4], en[5],
-        strat, (unsigned long)revMs, (unsigned long)trnMs, cSpd, sSpd, rSpd, tSpd,
+        strat, stratName, actId, actName,
+        foundWall, vBuf, tRight, mLatch, lastHit,
+        (unsigned long)revMs, (unsigned long)trnMs, cSpd, sSpd, rSpd, tSpd,
         pose.x_mm, pose.y_mm, thDeg, pose.totalDist_mm, pose.linearVel_mms, pose.angularVel_degs,
         oCfg.wheelDiameter_mm, oCfg.wheelBase_mm, oCfg.ticksPerRevLeft, oCfg.ticksPerRevRight,
         oCfg.invertLeft ? 1 : 0, oCfg.invertRight ? 1 : 0,
@@ -883,6 +1042,31 @@ static esp_err_t api_odom_reset_handler(httpd_req_t *req) {
     return httpd_resp_send(req, "OK", HTTPD_RESP_USE_STRLEN);
 }
 
+static esp_err_t api_logs_get_handler(httpd_req_t *req) {
+    static char outBuf[LOG_BUF_SIZE + 1];
+    size_t len = 0;
+
+    portENTER_CRITICAL(&s_logMux);
+    len = s_logCount;
+    size_t start = (s_logHead + LOG_BUF_SIZE - s_logCount) % LOG_BUF_SIZE;
+    for (size_t i = 0; i < len; i++) {
+        outBuf[i] = s_logBuf[(start + i) % LOG_BUF_SIZE];
+    }
+    outBuf[len] = '\0';
+    portEXIT_CRITICAL(&s_logMux);
+
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    return httpd_resp_send(req, outBuf, len);
+}
+
+static esp_err_t api_logs_clear_handler(httpd_req_t *req) {
+    portENTER_CRITICAL(&s_logMux);
+    s_logHead = 0;
+    s_logCount = 0;
+    portEXIT_CRITICAL(&s_logMux);
+    return httpd_resp_send(req, "OK", HTTPD_RESP_USE_STRLEN);
+}
+
 static esp_err_t cmd_get_handler(httpd_req_t *req) {
     char query[64];
     char dir[20];
@@ -922,8 +1106,12 @@ static esp_err_t cmd_get_handler(httpd_req_t *req) {
 }
 
 void WebServer::start() {
+    if (!s_origVprintf) {
+        s_origVprintf = esp_log_set_vprintf(webLogVprintfHook);
+    }
+
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 16;   // 12 endpointów -> bezpieczny zapas
+    config.max_uri_handlers = 16;   // 14 endpointów -> bezpieczny zapas
     config.stack_size       = 8192;
     httpd_handle_t server = nullptr;
 
@@ -941,6 +1129,8 @@ void WebServer::start() {
             { .uri = "/api/map",        .method = HTTP_GET, .handler = api_map_get_handler,    .user_ctx = nullptr },
             { .uri = "/api/map_cfg",    .method = HTTP_GET, .handler = api_map_cfg_handler,    .user_ctx = nullptr },
             { .uri = "/api/map_clear",  .method = HTTP_GET, .handler = api_map_clear_handler,  .user_ctx = nullptr },
+            { .uri = "/api/logs",       .method = HTTP_GET, .handler = api_logs_get_handler,   .user_ctx = nullptr },
+            { .uri = "/api/logs_clear", .method = HTTP_GET, .handler = api_logs_clear_handler, .user_ctx = nullptr },
         };
         for (const auto &u : uris) {
             httpd_register_uri_handler(server, &u);

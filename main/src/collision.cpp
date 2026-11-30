@@ -17,23 +17,6 @@ void CollisionManager::update()
 {
     uint32_t now = millis();
 
-    // 1. Read and debounce bumpers - to check bumpers dont work atm
-    uint8_t rawBumper = m_bumper ? m_bumper->hit() : BUMPER_NONE;
-    if (rawBumper != m_rawBumperPrev)
-    {
-        m_lastBumperChange_ms = now;
-        m_rawBumperPrev = rawBumper;
-    }
-    if ((now - m_lastBumperChange_ms) >= config.debounce_ms)
-    {
-        m_debouncedBumper = rawBumper;
-    }
-
-    m_leftBumperActive = config.bumperLeftEnabled &&
-                         (m_debouncedBumper == BUMPER_LEFT || m_debouncedBumper == BUMPER_BOTH);
-    m_rightBumperActive = config.bumperRightEnabled &&
-                          (m_debouncedBumper == BUMPER_RIGHT || m_debouncedBumper == BUMPER_BOTH);
-
     // 2. read tof sensors with time measurement
     bool tofCrit[ToFManager::NUM_SENSORS] = {false, false, false};
     m_slowZoneActive = false;

@@ -28,6 +28,19 @@ const char* RobotController::getStrategyName() const {
     }
 }
 
+const char* RobotController::getActionName() const {
+    switch (m_makingAction) {
+        case 0:  return "0: BRAK AKCJI";
+        case 1:  return "1: TURN_LEFT";
+        case 2:  return "2: TURN_RIGHT";
+        case 3:  return "3: ROTATE_LEFT";
+        case 4:  return "4: ROTATE_RIGHT";
+        case 5:  return "5: BACKWARD_TO_LEFT";
+        case 6:  return "6: BACKWARD_TO_RIGHT";
+        default: return "UNKNOWN";
+    }
+}
+
 void RobotController::decideTurnDirection() {
     uint16_t dLeft = m_collision->getActiveToFDistMM(0);
     uint16_t dRight = m_collision->getActiveToFDistMM(2);
@@ -57,51 +70,58 @@ void RobotController::driveAuto() {
     if (slowDist <= hardDist + 20) slowDist = hardDist + 20;
 
     switch(m_makingAction){
+        case 0:
         case 1: //turn left
-        if(actualRightEncoderValue-m_valueBuffer > 200){
+        if(abs(actualRightEncoderValue-m_valueBuffer) > 200){
             m_robot->forward();
-            if(actualRightEncoderValue-m_valueBuffer > 600){
+            m_robot->start();
+            if(abs(actualRightEncoderValue-m_valueBuffer) > 600){
                 m_makingAction = 0;
             }
         }
         return;
 
         case 2: //turn right
-        if(actualLeftEncoderValue-m_valueBuffer > 200){
+        if(abs(actualLeftEncoderValue-m_valueBuffer) > 200){
             m_robot->forward();
-            if(actualLeftEncoderValue-m_valueBuffer > 600){
+            m_robot->start();
+            if(abs(actualLeftEncoderValue-m_valueBuffer) > 600){
                 m_makingAction = 0;
             }
         }
         return;
 
         case 3: //rotate left
-        if(actualLeftEncoderValue-m_valueBuffer > 1000){
+        if(abs(actualRightEncoderValue-m_valueBuffer) > 1000){
             m_robot->forward();
+            m_robot->start();
             m_makingAction = 0;
         }
         return;
 
         case 4: //rotate right
-        if(actualLeftEncoderValue-m_valueBuffer > 1000){
+        if(abs(actualLeftEncoderValue-m_valueBuffer) > 1000){
             m_robot->forward();
+            m_robot->start();
             m_makingAction = 0;
         }
         return;
 
         case 5: //backward to left
-        if(actualRightEncoderValue-m_valueBuffer > 500){
+        if(abs(actualRightEncoderValue-m_valueBuffer) > 500){
             m_robot->turnLeft();
-            if(actualRightEncoderValue-m_valueBuffer > 900){
+            m_robot->start();
+            if(abs(actualRightEncoderValue-m_valueBuffer) > 900){
                 m_makingAction = 0;
             }
         }
         return;
 
         case 6: //backward to right
-        if(actualLeftEncoderValue-m_valueBuffer > 500){
+        if(abs(actualLeftEncoderValue-m_valueBuffer) > 500){
             m_robot->turnRight();
-            if(actualLeftEncoderValue-m_valueBuffer > 900){
+            m_robot->start();
+            if(abs(actualLeftEncoderValue-m_valueBuffer) > 900){
                 m_makingAction = 0;
             }
         }
@@ -111,35 +131,44 @@ void RobotController::driveAuto() {
     //TODO: slow down on turning, specify basic speed - need to discuss about values
     if(dBumper == BUMPER_NONE && dCenter > hardDist && !m_makingAction){
         //NO OBSTACLE, NO MANOUVERS - CAN DRIVE
-        if(dRight > hardDist+10 && dLeft > hardDist+10){
+        if((dRight > hardDist+10 && dLeft > hardDist+10) && !m_foundWall){
             //BOTH WALLS MISSING - TURNING LEFT BY DEFAULT
-        }else if(dRight > hardDist+10){
+            m_valueBuffer = actualRightEncoderValue;
+            m_robot->turnLeft();
+            m_robot->start();
+            m_makingAction = 1;
+        }else if(dRight > hardDist+10 && dRight < hardDist+20){
             //RIGHT WALL MISSING - NEED TO STABILIZE PATH
             //TURNING RIGHT FOR A LITTLE
             m_valueBuffer = actualLeftEncoderValue;
             m_robot->turnRight();
+            m_robot->start();
             m_makingAction = 2;
-        }else if(dLeft > hardDist+10){
+        }else if(dLeft > hardDist+10 && dLeft < hardDist+20){
             //LEFT WALL MISSING - NEED TO STABILIZE PATH
             //TURNING LEFT FOR A LITTLE
             m_valueBuffer = actualRightEncoderValue;
             m_robot->turnLeft();
+            m_robot->start();
             m_makingAction = 1;
         }else if(dRight < hardDist){
             //TOO CLOSE RIGHT WALL - NEED TO STABILIZE PATH
             //TURNING LEFT FOR A LITTLE
             m_valueBuffer = actualRightEncoderValue;
             m_robot->turnLeft();
+            m_robot->start();
             m_makingAction = 1;
         }else if(dLeft < hardDist){
             //TOO CLOSE LEFT WALL - NEED TO STABILIZE PATH
             //TURNING RIGHT FOR A LITTLE
             m_valueBuffer = actualLeftEncoderValue;
             m_robot->turnRight();
+            m_robot->start();
             m_makingAction = 2;
         }else{
             //NO PROBLEMS
             m_robot->forward();
+            m_robot->start();
             vTaskDelay(pdMS_TO_TICKS(10));
         }
     }else if((dBumper !=BUMPER_NONE || dCenter < hardDist+5) && !m_makingAction){
@@ -149,6 +178,7 @@ void RobotController::driveAuto() {
             //OBSTACLE ON LEFT, NEED TO REVERSE, AND TURN RIGHT
             m_valueBuffer = actualLeftEncoderValue;
             m_robot->backward();
+            m_robot->start();
             m_makingAction = 6;
             return;
 
@@ -156,6 +186,7 @@ void RobotController::driveAuto() {
             //OBSTACLE ON RIGHT, NEED TO REVERSE, AND TURN LEFT
             m_valueBuffer = actualRightEncoderValue;
             m_robot->backward();
+            m_robot->start();
             m_makingAction = 5;
             return;
 
@@ -163,27 +194,35 @@ void RobotController::driveAuto() {
             //OBSTACLE IN FRONT, NEED TO REVERSE, AND TURN SOMEWHERE
             m_valueBuffer = actualRightEncoderValue;
             m_robot->backward();
+            m_robot->start();
             m_makingAction = 5;
             return;
 
+        }
+
+        if(!m_foundWall){
+            m_foundWall = 1;
         }
         if(dRight > hardDist+10){
             //RIGHT WALL MISSING - CAN TURN RIGHT
             //ROTATE RIGHT
             m_valueBuffer = actualLeftEncoderValue;
             m_robot->rotateRight();
+            m_robot->start();
             m_makingAction = 4;
         }else if(dLeft > hardDist+10){
             //LEFT WALL MISSING - CAN TURN LEFT
             //ROTATE LEFT
             m_valueBuffer = actualRightEncoderValue;
             m_robot->rotateLeft();
+            m_robot->start();
             m_makingAction = 3;
         }
     }
 }
 
 void RobotController::update() {
+
     if (!m_robot || !m_collision) return;
 
     m_collision->update();
@@ -211,7 +250,7 @@ void RobotController::update() {
     }
 
     // hard collison in auto
-    if (m_collision->isHardCollision() &&
+/*    if (m_collision->isHardCollision() &&
         m_state != RobotState::AVOID_REVERSE &&
         m_state != RobotState::AVOID_TURN)
     {
@@ -235,7 +274,7 @@ void RobotController::update() {
                getStrategyName(), (unsigned)m_lastHitSide, getStateName(),
                m_turnRightNext ? "PRAWO" : "LEWO");
         return;
-    }
+    }*/
 
     // State machine for auto mode
     switch (m_state) {
@@ -244,14 +283,14 @@ void RobotController::update() {
             return;
 
         case RobotState::BLOCKED_STOP:
-            m_robot->stop();
+            //m_robot->stop();
             if (!m_collision->isHardCollision()) {
                 m_state = RobotState::AUTO_DRIVE;
             }
             return;
 
         case RobotState::AVOID_REVERSE:
-            m_robot->drive(-reverseSpeed, -reverseSpeed);
+            //m_robot->drive(-reverseSpeed, -reverseSpeed);
             if (now - m_stateTimer_ms >= reverseDuration_ms) {
                 m_state = RobotState::AVOID_TURN;
                 m_stateTimer_ms = now;
@@ -260,19 +299,19 @@ void RobotController::update() {
 
         case RobotState::AVOID_TURN:
             if (m_turnRightNext) {
-                m_robot->drive(turnSpeed, -turnSpeed);
+                //m_robot->drive(turnSpeed, -turnSpeed);
             } else {
-                m_robot->drive(-turnSpeed, turnSpeed);
+                //m_robot->drive(-turnSpeed, turnSpeed);
             }
 
             if (now - m_stateTimer_ms >= turnDuration_ms) {
-                m_robot->stop();
+                //m_robot->stop();
                 m_state = RobotState::AUTO_DRIVE;
             }
             return;
 
         default:
-            m_robot->stop();
+            //m_robot->stop();
             return;
     }
 }
