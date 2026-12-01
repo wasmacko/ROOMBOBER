@@ -889,7 +889,7 @@ static esp_err_t api_tof_get_handler(httpd_req_t *req) {
         en[5]  = collision->config.tofHardStopEnabled ? 1 : 0;
     }
 
-    const char* fsmState  = controller ? controller->getStateName() : "N/A";
+    const char* fsmState  = controller ? controller->getActionName() : "N/A";
     uint8_t strat         = controller ? static_cast<uint8_t>(controller->strategy) : 0;
     const char* stratName = controller ? controller->getStrategyName() : "N/A";
     uint8_t actId         = controller ? controller->getMakingAction() : 0;

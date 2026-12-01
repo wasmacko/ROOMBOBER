@@ -11,7 +11,7 @@ enum class CollisionSide : uint8_t {
 };
 
 struct CollisionConfig {
-    uint16_t hardStopDist_mm   = 70;    // Crtitical dist ToF [mm]
+    uint16_t hardStopDist_mm   = 120;    // Crtitical dist ToF [mm]
     uint16_t slowDownDist_mm   = 220;   // Slow down dist ToF [mm]
     uint32_t debounce_ms       = 15;    // bumper debounce [ms]
     uint32_t tofConfirm_ms     = 120;   // Time to confirm collsion stop [ms]
@@ -46,12 +46,9 @@ private:
     Bumper* m_bumper;
     ToFManager* m_tof;
 
-    uint8_t  m_rawBumperPrev = BUMPER_NONE;
-    uint8_t  m_debouncedBumper = BUMPER_NONE;
-    uint32_t m_lastBumperChange_ms = 0;
-
     uint32_t m_tofCritSince_ms[ToFManager::NUM_SENSORS] = {0, 0, 0};
 
+    uint8_t  m_rawBumperData;
     bool m_leftBumperActive = false;
     bool m_rightBumperActive = false;
     bool m_slowZoneActive = false;

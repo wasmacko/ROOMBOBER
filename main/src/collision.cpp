@@ -15,6 +15,11 @@ uint16_t CollisionManager::getActiveToFDistMM(int idx) const
 
 void CollisionManager::update()
 {
+    //update bumper flags
+    m_rawBumperData = m_bumper->hit();
+    m_leftBumperActive = (m_rawBumperData == BUMPER_LEFT || m_rawBumperData == BUMPER_BOTH) ? 1 : 0;
+    m_rightBumperActive = (m_rawBumperData == BUMPER_RIGHT || m_rawBumperData == BUMPER_BOTH) ? 1 : 0;
+
     uint32_t now = millis();
 
     // 2. read tof sensors with time measurement

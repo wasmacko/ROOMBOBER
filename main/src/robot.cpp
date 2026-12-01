@@ -31,21 +31,25 @@ void Robot::initBumper(const BumperConfig &config) {
 void Robot::rotateRight() {
     if (motorLeft) motorLeft->forward();
     if (motorRight) motorRight->forward();
+    start();
 }
 
 void Robot::rotateLeft() {
     if (motorLeft) motorLeft->backward();
     if (motorRight) motorRight->backward();
+    start();
 }
 
 void Robot::forward() {
     if (motorLeft) motorLeft->forward();
     if (motorRight) motorRight->backward();
+    start();
 }
 
 void Robot::backward() {
     if (motorLeft) motorLeft->backward();
     if (motorRight) motorRight->forward();
+    start();
 }
 
 void Robot::drive(double leftSpeed, double rightSpeed) {
