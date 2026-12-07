@@ -14,6 +14,19 @@ enum CellState : uint8_t {
     CELL_FREE       = 1,
     CELL_OBSTACLE   = 2
 };
+// Eksport mapy
+enum MapExportMode : uint8_t {
+    MAP_EXPORT_RAYS = 0, // Typ A: wektory pomiarów (x0,y0 -> x1,y1,hit)
+    MAP_EXPORT_GRID = 1  // Typ B: macierz prawdopodobieństw (1..255)
+};
+
+struct __attribute__((packed)) MapRay {
+    int16_t x0_mm;
+    int16_t y0_mm;
+    int16_t x1_mm;
+    int16_t y1_mm;
+    uint8_t hit; // 0 = wolny promień, 1 = trafienie ToF, 2 = zderzak
+};
 
 struct SpatialMapConfig {
     int      widthCells       = 200;    // Liczba kratek w osi X
@@ -42,6 +55,12 @@ struct SpatialMapStats {
 class SpatialMap {
 private:
     static constexpr uint8_t CONF_UNKNOWN = 128;
+    static constexpr size_t MAX_RAYS = 16384;
+
+    MapRay* m_rays = nullptr;
+    size_t  m_rayCount = 0;
+    size_t  m_rayCapacity = 0;
+    void addRayLocked(float x0_mm, float y0_mm, float x1_mm, float y1_mm, uint8_t hit);
 
     SpatialMapConfig m_cfg;
     uint8_t* m_grid = nullptr; // Tablica 1D w PSRAM: m_grid[gy * width + gx]
@@ -83,4 +102,12 @@ public:
     int   getWidth() const     { return m_cfg.widthCells; }
     int   getHeight() const    { return m_cfg.heightCells; }
     float getCellSizeMM() const { return m_cfg.cellSize_mm; }
+
+    // Eksport mapy
+    using ExportWriteFn = bool(*)(const char* data, size_t len, void* ctx);
+    bool exportTextStream(MapExportMode mode, ExportWriteFn writeFn, void* ctx) const;
+    bool exportToSerial(MapExportMode mode) const;
+    bool saveToNvs(MapExportMode mode) const;
+    bool loadFromNvs(MapExportMode mode);
+    size_t getRayCount() const;
 };

@@ -156,6 +156,17 @@ th,td{padding:5px;text-align:center;border-bottom:1px solid #2c2c2c;}
         <button class="btn-sm" onclick="pollMap(true)">Odśwież teraz</button>
         <button class="btn-sm btn-red" onclick="clearMap()">Wyczyść mapę</button>
     </div>
+    <div class="cfg-row" style="border-top:1px solid #333;padding-top:8px;">
+        Format:
+        <select id="mapExpMode">
+            <option value="rays">Typ A: Wektory pomiarów (rays)</option>
+            <option value="grid">Typ B: Surowa siatka (grid)</option>
+        </select>
+        <button class="btn-sm btn-green" onclick="exportMap(false)">Pobierz .txt</button>
+        <button class="btn-sm" onclick="exportMap(true)">Wyślij na COM</button>
+        <button class="btn-sm" style="background:#6a1b9a;" onclick="mapNvs('save')">Zapisz NVS</button>
+        <button class="btn-sm" style="background:#4527a0;" onclick="mapNvs('load')">Wczytaj NVS</button>
+    </div>
     <div class="cfg-row">
         Kratki X (Przód): <input id="mapW" type="number" min="20" max="600" step="10">
         Kratki Y (Boki): <input id="mapH" type="number" min="20" max="600" step="10">
@@ -703,6 +714,30 @@ function clearMap() {
         .then(() => { document.getElementById('st').innerText = 'Wyczyszczono mapę'; pollMap(true); });
 }
 
+function exportMap(toCom) {
+    let mode = document.getElementById('mapExpMode').value;
+    if (toCom) {
+        fetch(`/api/map_export?mode=${mode}&dst=com`)
+            .then(r => r.ok ? r.text() : Promise.reject())
+            .then(() => document.getElementById('st').innerText = `Wysłano mapę (${mode}) na port COM`)
+            .catch(() => document.getElementById('st').innerText = 'Błąd eksportu na port COM!');
+    } else {
+        window.location.href = `/api/map_export?mode=${mode}`;
+        document.getElementById('st').innerText = `Pobieranie pliku map_${mode}.txt...`;
+    }
+}
+
+function mapNvs(op) {
+    let mode = document.getElementById('mapExpMode').value;
+    fetch(`/api/map_nvs?op=${op}&mode=${mode}`)
+        .then(r => r.ok ? r.text() : r.text().then(t => Promise.reject(t)))
+        .then(() => {
+            document.getElementById('st').innerText = op === 'save' ? `Zapisano mapę (${mode}) w NVS` : `Wczytano mapę (${mode}) z NVS`;
+            if (op === 'load') pollMap(true);
+        })
+        .catch(err => document.getElementById('st').innerText = 'Błąd NVS: ' + (err || 'niepowodzenie'));
+}
+
 function saveCfg(id) {
     let x = document.getElementById('x'+id).value;
     let y = document.getElementById('y'+id).value;
@@ -845,6 +880,78 @@ static esp_err_t api_map_cfg_handler(httpd_req_t *req) {
 static esp_err_t api_map_clear_handler(httpd_req_t *req) {
     if (spatialMap) spatialMap->clear();
     return httpd_resp_send(req, "OK", HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t api_map_export_handler(httpd_req_t *req) {
+    if (!spatialMap) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Map not initialized");
+        return ESP_FAIL;
+    }
+
+    MapExportMode mode = MAP_EXPORT_RAYS;
+    bool toCom = false;
+    char query[64], val[16];
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
+        if (httpd_query_key_value(query, "mode", val, sizeof(val)) == ESP_OK && strcmp(val, "grid") == 0) {
+            mode = MAP_EXPORT_GRID;
+        }
+        if (httpd_query_key_value(query, "dst", val, sizeof(val)) == ESP_OK && strcmp(val, "com") == 0) {
+            toCom = true;
+        }
+    }
+
+    if (toCom) {
+        bool ok = spatialMap->exportToSerial(mode);
+        if (!ok) {
+            httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "COM export failed");
+            return ESP_FAIL;
+        }
+        return httpd_resp_send(req, "OK", HTTPD_RESP_USE_STRLEN);
+    }
+
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    httpd_resp_set_hdr(req, "Content-Disposition",
+        (mode == MAP_EXPORT_RAYS) ? "attachment; filename=\"map_rays.txt\"" : "attachment; filename=\"map_grid.txt\"");
+
+    auto httpChunkWriter = [](const char* data, size_t len, void* ctx) -> bool {
+        return httpd_resp_send_chunk(static_cast<httpd_req_t*>(ctx), data, (ssize_t)len) == ESP_OK;
+    };
+    bool ok = spatialMap->exportTextStream(mode, httpChunkWriter, req);
+    httpd_resp_send_chunk(req, nullptr, 0);
+    return ok ? ESP_OK : ESP_FAIL;
+}
+
+static esp_err_t api_map_nvs_handler(httpd_req_t *req) {
+    if (!spatialMap) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Map not initialized");
+        return ESP_FAIL;
+    }
+
+    char query[64], op[16] = "", modeStr[16] = "rays";
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
+        httpd_query_key_value(query, "op", op, sizeof(op)) != ESP_OK) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Missing op");
+        return ESP_FAIL;
+    }
+    httpd_query_key_value(query, "mode", modeStr, sizeof(modeStr));
+    MapExportMode mode = (strcmp(modeStr, "grid") == 0) ? MAP_EXPORT_GRID : MAP_EXPORT_RAYS;
+
+    if (strcmp(op, "save") == 0) {
+        if (!spatialMap->saveToNvs(mode)) {
+            httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "NVS save failed (size limit?)");
+            return ESP_FAIL;
+        }
+        return httpd_resp_send(req, "OK", HTTPD_RESP_USE_STRLEN);
+    }
+    if (strcmp(op, "load") == 0) {
+        if (!spatialMap->loadFromNvs(mode)) {
+            httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "No saved map in NVS");
+            return ESP_FAIL;
+        }
+        return httpd_resp_send(req, "OK", HTTPD_RESP_USE_STRLEN);
+    }
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid op");
+    return ESP_FAIL;
 }
 
 static esp_err_t api_tof_get_handler(httpd_req_t *req) {
@@ -1111,7 +1218,7 @@ void WebServer::start() {
     }
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 16;   // 14 endpointów -> bezpieczny zapas
+    config.max_uri_handlers = 18;
     config.stack_size       = 8192;
     httpd_handle_t server = nullptr;
 
@@ -1129,6 +1236,8 @@ void WebServer::start() {
             { .uri = "/api/map",        .method = HTTP_GET, .handler = api_map_get_handler,    .user_ctx = nullptr },
             { .uri = "/api/map_cfg",    .method = HTTP_GET, .handler = api_map_cfg_handler,    .user_ctx = nullptr },
             { .uri = "/api/map_clear",  .method = HTTP_GET, .handler = api_map_clear_handler,  .user_ctx = nullptr },
+            { .uri = "/api/map_export", .method = HTTP_GET, .handler = api_map_export_handler, .user_ctx = nullptr },
+            { .uri = "/api/map_nvs",    .method = HTTP_GET, .handler = api_map_nvs_handler,    .user_ctx = nullptr },
             { .uri = "/api/logs",       .method = HTTP_GET, .handler = api_logs_get_handler,   .user_ctx = nullptr },
             { .uri = "/api/logs_clear", .method = HTTP_GET, .handler = api_logs_clear_handler, .user_ctx = nullptr },
         };

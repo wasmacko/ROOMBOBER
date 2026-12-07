@@ -67,7 +67,7 @@ SpatialMapConfig mapConfig {
     .widthCells      = 200,
     .heightCells     = 200,
     .cellSize_mm     = 50.0f,
-    .robotRadius_mm  = 300.0f,
+    .robotRadius_mm  = 160.0f,
     .minValidDist_mm = 35,
     .maxValidDist_mm = 1200,
 };

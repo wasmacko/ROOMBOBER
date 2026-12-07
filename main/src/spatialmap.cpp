@@ -4,9 +4,37 @@
 #include <cstdlib>
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "cstdio"
+#include "nvs.h"
 
 static const char* TAG = "SPATIAL_MAP";
 static constexpr float DEG2RAD_F = 3.14159265358979323846f / 180.0f;
+// nazwy do bezpiecznego eksportu do nvs
+static constexpr const char* NVS_NS         = "rmb_map";
+static constexpr uint32_t    NVS_MAGIC_RAYS = 0x52415953; // "RAYS"
+static constexpr uint32_t    NVS_MAGIC_GRID = 0x4D415000; // "MAP"
+
+struct __attribute__((packed)) NvsRaysHeader {
+    uint32_t magic;
+    uint16_t width;
+    uint16_t height;
+    float    cellSize_mm;
+    uint32_t rayCount;
+};
+
+struct __attribute__((packed)) NvsGridHeader {
+    uint32_t magic;
+    uint16_t width;
+    uint16_t height;
+    float    cellSize_mm;
+    uint32_t rlePairs;
+};
+// zaokrąglenie (safety-check)
+static int16_t clampToI16(float v) {
+    if (v > 32767.0f)  return 32767;
+    if (v < -32768.0f) return -32768;
+    return (int16_t)std::lround(v);
+}
 
 SpatialMap::SpatialMap(const SpatialMapConfig &cfg) : m_cfg(cfg) {
     m_mutex = xSemaphoreCreateMutex();
@@ -28,6 +56,12 @@ void SpatialMap::freeGridLocked() {
         heap_caps_free(m_grid);
         m_grid = nullptr;
     }
+    if (m_rays) {
+        heap_caps_free(m_rays);
+        m_rays = nullptr;
+    }
+    m_rayCount = 0;
+    m_rayCapacity = 0;
     m_inPsram = false;
 }
 
@@ -61,6 +95,24 @@ void SpatialMap::allocateLocked(const SpatialMapConfig &cfg) {
     }
 
     std::memset(m_grid, CONF_UNKNOWN, totalBytes);
+
+    m_rays = static_cast<MapRay*>(heap_caps_malloc(MAX_RAYS * sizeof(MapRay), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (m_rays) {
+        m_rayCapacity = MAX_RAYS;
+    } else {
+        m_rayCapacity = 0;
+        ESP_LOGW(TAG, "PSRAM unavailable for raw rays buffer");
+    }
+    m_rayCount = 0;
+}
+//zapisuje wektor w buforze
+void SpatialMap::addRayLocked(float x0_mm, float y0_mm, float x1_mm, float y1_mm, uint8_t hit) {
+    if (!m_rays || m_rayCount >= m_rayCapacity) return;
+    m_rays[m_rayCount++] = MapRay{
+        clampToI16(x0_mm), clampToI16(y0_mm),
+        clampToI16(x1_mm), clampToI16(y1_mm),
+        hit
+    };
 }
 
 bool SpatialMap::init() {
@@ -92,6 +144,7 @@ void SpatialMap::clear() {
         size_t totalBytes = (size_t)m_cfg.widthCells * (size_t)m_cfg.heightCells;
         std::memset(m_grid, CONF_UNKNOWN, totalBytes);
     }
+    m_rayCount = 0;
     xSemaphoreGive(m_mutex);
 }
 
@@ -181,7 +234,7 @@ void SpatialMap::updateFromToF(const RobotPose &pose, const ToFManager &tof, con
         if (col && !col->config.tofEnabled[i]) continue;
 
         uint16_t rawDist = tof.getDistanceMM(i);
-        if (rawDist < m_cfg.minValidDist_mm) continue;
+        if (rawDist < m_cfg.minValidDist_mm || rawDist > 2000) continue;
 
         ToFSensorConfig sc = tof.getSensorConfig(i);
 
@@ -205,6 +258,7 @@ void SpatialMap::updateFromToF(const RobotPose &pose, const ToFManager &tof, con
         worldToGrid(ex_mm, ey_mm, gx1, gy1);
 
         castRayLocked(gx0, gy0, gx1, gy1, hitObstacle, m_cfg.hitIncrement);
+        addRayLocked(sx_mm, sy_mm, ex_mm, ey_mm, hitObstacle ? 1 : 0);
     }
 
     xSemaphoreGive(m_mutex);
@@ -222,6 +276,7 @@ void SpatialMap::updateFromBumper(const RobotPose &pose, uint8_t bumperHit) {
         if (worldToGrid(ox, oy, gx, gy)) {
             // Wykrywanie zderzakowe - 100% pewności
             updateCellLocked(gx, gy, (int)m_cfg.hitIncrement * 2);
+            addRayLocked(pose.x_mm, pose.y_mm, ox, oy, 2);
         }
     };
 
@@ -289,4 +344,238 @@ SpatialMapStats SpatialMap::getStats() const {
     }
     xSemaphoreGive(m_mutex);
     return st;
+}
+
+
+size_t SpatialMap::getRayCount() const {
+    if (!m_mutex) return 0;
+    xSemaphoreTake(m_mutex, portMAX_DELAY);
+    size_t cnt = m_rayCount;
+    xSemaphoreGive(m_mutex);
+    return cnt;
+}
+// Eksporty do .txt (com+web), zapis + odczyt
+// Generuje tekstowy eksport i wysyła go
+bool SpatialMap::exportTextStream(MapExportMode mode, ExportWriteFn writeFn, void* ctx) const {
+    if (!writeFn || !m_mutex) return false;
+
+    char outBuf[512];
+    size_t outLen = 0;
+    auto flushOut = [&]() -> bool {
+        if (outLen == 0) return true;
+        bool ok = writeFn(outBuf, outLen, ctx);
+        outLen = 0;
+        return ok;
+    };
+
+    int w = 0, h = 0;
+    float cell = 0.0f;
+    size_t rayCnt = 0;
+    xSemaphoreTake(m_mutex, portMAX_DELAY);
+    if (!m_grid) { xSemaphoreGive(m_mutex); return false; }
+    w = m_cfg.widthCells;
+    h = m_cfg.heightCells;
+    cell = m_cfg.cellSize_mm;
+    rayCnt = m_rayCount;
+    xSemaphoreGive(m_mutex);
+
+    if (mode == MAP_EXPORT_RAYS) {
+        int n = snprintf(outBuf, sizeof(outBuf),
+            "# MAP_RAYS v1\n# width=%d height=%d cell_mm=%.1f count=%u\n# x0_mm,y0_mm,x1_mm,y1_mm,hit\n",
+            w, h, cell, (unsigned)rayCnt);
+        if (!writeFn(outBuf, (size_t)n, ctx)) return false;
+
+        MapRay chunk[32];
+        for (size_t base = 0; base < rayCnt; base += 32) {
+            xSemaphoreTake(m_mutex, portMAX_DELAY);
+            if (!m_rays || base >= m_rayCount) { xSemaphoreGive(m_mutex); break; }
+            size_t cnt = m_rayCount - base;
+            if (cnt > 32) cnt = 32;
+            std::memcpy(chunk, &m_rays[base], cnt * sizeof(MapRay));
+            xSemaphoreGive(m_mutex);
+
+            for (size_t i = 0; i < cnt; i++) {
+                if (outLen > sizeof(outBuf) - 40 && !flushOut()) return false;
+                outLen += (size_t)snprintf(outBuf + outLen, sizeof(outBuf) - outLen,
+                    "%d,%d,%d,%d,%u\n",
+                    (int)chunk[i].x0_mm, (int)chunk[i].y0_mm,
+                    (int)chunk[i].x1_mm, (int)chunk[i].y1_mm, (unsigned)chunk[i].hit);
+            }
+        }
+        return flushOut();
+    }
+
+    int n = snprintf(outBuf, sizeof(outBuf),
+        "# MAP_GRID v1\n# width=%d height=%d cell_mm=%.1f format=raw_u8_1_255\n",
+        w, h, cell);
+    if (!writeFn(outBuf, (size_t)n, ctx)) return false;
+
+    uint8_t cellChunk[64];
+    for (int gy = 0; gy < h; gy++) {
+        for (int gxBase = 0; gxBase < w; gxBase += (int)sizeof(cellChunk)) {
+            int cnt = w - gxBase;
+            if (cnt > (int)sizeof(cellChunk)) cnt = (int)sizeof(cellChunk);
+
+            xSemaphoreTake(m_mutex, portMAX_DELAY);
+            if (!m_grid || m_cfg.widthCells != w || m_cfg.heightCells != h) {
+                xSemaphoreGive(m_mutex);
+                return false;
+            }
+            std::memcpy(cellChunk, &m_grid[(size_t)gy * w + gxBase], (size_t)cnt);
+            xSemaphoreGive(m_mutex);
+
+            for (int i = 0; i < cnt; i++) {
+                if (outLen > sizeof(outBuf) - 8 && !flushOut()) return false;
+                outLen += (size_t)snprintf(outBuf + outLen, sizeof(outBuf) - outLen,
+                    "%u%c", (unsigned)cellChunk[i], (gxBase + i == w - 1) ? '\n' : ',');
+            }
+        }
+    }
+    return flushOut();
+}
+// Eksportuje mapę na COM
+bool SpatialMap::exportToSerial(MapExportMode mode) const {
+    auto serialWriter = [](const char* data, size_t len, void*) -> bool {
+        return std::fwrite(data, 1, len, stdout) == len;
+    };
+    std::printf("\n--- MAP EXPORT BEGIN (%s) ---\n", mode == MAP_EXPORT_RAYS ? "RAYS" : "GRID");
+    bool ok = exportTextStream(mode, serialWriter, nullptr);
+    std::printf("--- MAP EXPORT END ---\n");
+    std::fflush(stdout);
+    return ok;
+}
+// Zapis do pamięci
+bool SpatialMap::saveToNvs(MapExportMode mode) const {
+    if (!m_mutex || !m_grid) return false;
+
+    uint8_t* blob = nullptr;
+    size_t blobSize = 0;
+    const char* key = (mode == MAP_EXPORT_RAYS) ? "rays_raw" : "grid_rle";
+
+    xSemaphoreTake(m_mutex, portMAX_DELAY);
+    if (mode == MAP_EXPORT_RAYS) {
+        if (!m_rays || m_rayCount == 0) { xSemaphoreGive(m_mutex); return false; }
+        blobSize = sizeof(NvsRaysHeader) + m_rayCount * sizeof(MapRay);
+        blob = static_cast<uint8_t*>(heap_caps_malloc(blobSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (blob) {
+            NvsRaysHeader hdr { NVS_MAGIC_RAYS, (uint16_t)m_cfg.widthCells, (uint16_t)m_cfg.heightCells, m_cfg.cellSize_mm, (uint32_t)m_rayCount };
+            std::memcpy(blob, &hdr, sizeof(hdr));
+            std::memcpy(blob + sizeof(hdr), m_rays, m_rayCount * sizeof(MapRay));
+        }
+    } else {
+        size_t total = (size_t)m_cfg.widthCells * (size_t)m_cfg.heightCells;
+        blob = static_cast<uint8_t*>(heap_caps_malloc(sizeof(NvsGridHeader) + total * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (blob) {
+            uint8_t* dst = blob + sizeof(NvsGridHeader);
+            uint32_t pairs = 0;
+            for (size_t i = 0; i < total; ) {
+                uint8_t val = m_grid[i];
+                uint8_t run = 1;
+                while (i + run < total && m_grid[i + run] == val && run < 255) run++;
+                *dst++ = run;
+                *dst++ = val;
+                pairs++;
+                i += run;
+            }
+            NvsGridHeader hdr { NVS_MAGIC_GRID, (uint16_t)m_cfg.widthCells, (uint16_t)m_cfg.heightCells, m_cfg.cellSize_mm, pairs };
+            std::memcpy(blob, &hdr, sizeof(hdr));
+            blobSize = sizeof(NvsGridHeader) + (size_t)pairs * 2;
+        }
+    }
+    xSemaphoreGive(m_mutex);
+
+    if (!blob) return false;
+
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        nvs_erase_all(h); // Zwolnienie miejsca w domyślnej partycji NVS (24 KB)
+        nvs_commit(h);
+        err = nvs_set_blob(h, key, blob, blobSize);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    heap_caps_free(blob);
+
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "NVS save (%s, %u B) failed: %s", key, (unsigned)blobSize, esp_err_to_name(err));
+        return false;
+    }
+    ESP_LOGI(TAG, "Saved map to NVS (%s, %u bytes)", key, (unsigned)blobSize);
+    return true;
+}
+//Wczytanie z pamięci
+bool SpatialMap::loadFromNvs(MapExportMode mode) {
+    if (!m_mutex) return false;
+
+    const char* key = (mode == MAP_EXPORT_RAYS) ? "rays_raw" : "grid_rle";
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return false;
+
+    size_t blobSize = 0;
+    esp_err_t err = nvs_get_blob(h, key, nullptr, &blobSize);
+    if (err != ESP_OK || blobSize == 0) { nvs_close(h); return false; }
+
+    uint8_t* blob = static_cast<uint8_t*>(heap_caps_malloc(blobSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!blob) { nvs_close(h); return false; }
+
+    err = nvs_get_blob(h, key, blob, &blobSize);
+    nvs_close(h);
+    if (err != ESP_OK) { heap_caps_free(blob); return false; }
+
+    bool ok = false;
+    xSemaphoreTake(m_mutex, portMAX_DELAY);
+    if (mode == MAP_EXPORT_RAYS && blobSize >= sizeof(NvsRaysHeader)) {
+        NvsRaysHeader hdr;
+        std::memcpy(&hdr, blob, sizeof(hdr));
+        if (hdr.magic == NVS_MAGIC_RAYS && blobSize >= sizeof(hdr) + (size_t)hdr.rayCount * sizeof(MapRay)) {
+            SpatialMapConfig nextCfg = m_cfg;
+            nextCfg.widthCells = hdr.width;
+            nextCfg.heightCells = hdr.height;
+            nextCfg.cellSize_mm = hdr.cellSize_mm;
+            allocateLocked(nextCfg);
+            if (m_grid && m_rays) {
+                size_t cnt = (hdr.rayCount < m_rayCapacity) ? hdr.rayCount : m_rayCapacity;
+                std::memcpy(m_rays, blob + sizeof(hdr), cnt * sizeof(MapRay));
+                m_rayCount = cnt;
+                // Odtworzenie siatki z wczytanych wektorów
+                for (size_t i = 0; i < cnt; i++) {
+                    int gx0, gy0, gx1, gy1;
+                    worldToGrid(m_rays[i].x0_mm, m_rays[i].y0_mm, gx0, gy0);
+                    worldToGrid(m_rays[i].x1_mm, m_rays[i].y1_mm, gx1, gy1);
+                    if (m_rays[i].hit == 2) updateCellLocked(gx1, gy1, (int)m_cfg.hitIncrement * 2);
+                    else castRayLocked(gx0, gy0, gx1, gy1, m_rays[i].hit == 1, m_cfg.hitIncrement);
+                }
+                ok = true;
+            }
+        }
+    } else if (mode == MAP_EXPORT_GRID && blobSize >= sizeof(NvsGridHeader)) {
+        NvsGridHeader hdr;
+        std::memcpy(&hdr, blob, sizeof(hdr));
+        if (hdr.magic == NVS_MAGIC_GRID && blobSize >= sizeof(hdr) + (size_t)hdr.rlePairs * 2) {
+            SpatialMapConfig nextCfg = m_cfg;
+            nextCfg.widthCells = hdr.width;
+            nextCfg.heightCells = hdr.height;
+            nextCfg.cellSize_mm = hdr.cellSize_mm;
+            allocateLocked(nextCfg);
+            if (m_grid) {
+                size_t total = (size_t)m_cfg.widthCells * (size_t)m_cfg.heightCells;
+                const uint8_t* src = blob + sizeof(hdr);
+                size_t pos = 0;
+                for (uint32_t p = 0; p < hdr.rlePairs && pos < total; p++) {
+                    uint8_t run = *src++;
+                    uint8_t val = *src++;
+                    size_t n = (pos + run <= total) ? run : (total - pos);
+                    std::memset(m_grid + pos, val, n);
+                    pos += n;
+                }
+                ok = true;
+            }
+        }
+    }
+    xSemaphoreGive(m_mutex);
+    heap_caps_free(blob);
+
+    ESP_LOGI(TAG, "Load map from NVS (%s): %s", key, ok ? "OK" : "FAIL");
+    return ok;
 }
