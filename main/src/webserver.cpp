@@ -1014,7 +1014,7 @@ static esp_err_t api_tof_get_handler(httpd_req_t *req) {
     double tSpd           = controller ? controller->turnSpeed    : 0.45;
 
     RobotPose pose{};
-    OdometryConfig oCfg{};
+    OdometryConfig* oCfg;
     float thDeg = 0.0f;
     if (odometry) {
         pose  = odometry->getPose();
@@ -1060,8 +1060,8 @@ static esp_err_t api_tof_get_handler(httpd_req_t *req) {
         foundWall, vBuf, tRight, mLatch, lastHit,
         (unsigned long)revMs, (unsigned long)trnMs, cSpd, sSpd, rSpd, tSpd,
         pose.x_mm, pose.y_mm, thDeg, pose.totalDist_mm, pose.linearVel_mms, pose.angularVel_degs,
-        oCfg.wheelDiameter_mm, oCfg.wheelBase_mm, oCfg.ticksPerRevLeft, oCfg.ticksPerRevRight,
-        oCfg.invertLeft ? 1 : 0, oCfg.invertRight ? 1 : 0,
+        oCfg->wheelDiameter_mm, oCfg->wheelBase_mm, oCfg->ticksPerRevLeft, oCfg->ticksPerRevRight,
+        oCfg->invertLeft ? 1 : 0, oCfg->invertRight ? 1 : 0,
         mapW, mapH, mapCell, mappingEnabled,
         (unsigned long)mSt.freeCells, (unsigned long)mSt.obstacleCells, (unsigned long)mSt.unexploredCells,
         (unsigned)mSt.memoryBytes, mSt.inPsram ? 1 : 0,
@@ -1130,14 +1130,13 @@ static esp_err_t api_ctrl_cfg_handler(httpd_req_t *req) {
 static esp_err_t api_odom_cfg_handler(httpd_req_t *req) {
     char query[160], val[16];
     if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK && odometry) {
-        OdometryConfig cfg = odometry->getConfig();
-        if (httpd_query_key_value(query, "dia",  val, sizeof(val)) == ESP_OK) cfg.wheelDiameter_mm = strtof(val, nullptr);
-        if (httpd_query_key_value(query, "base", val, sizeof(val)) == ESP_OK) cfg.wheelBase_mm     = strtof(val, nullptr);
-        if (httpd_query_key_value(query, "tL",   val, sizeof(val)) == ESP_OK) cfg.ticksPerRevLeft  = strtof(val, nullptr);
-        if (httpd_query_key_value(query, "tR",   val, sizeof(val)) == ESP_OK) cfg.ticksPerRevRight = strtof(val, nullptr);
-        if (httpd_query_key_value(query, "invL", val, sizeof(val)) == ESP_OK) cfg.invertLeft       = (atoi(val) != 0);
-        if (httpd_query_key_value(query, "invR", val, sizeof(val)) == ESP_OK) cfg.invertRight      = (atoi(val) != 0);
-        odometry->setConfig(cfg);
+        OdometryConfig* cfg = odometry->getConfig();
+        if (httpd_query_key_value(query, "dia",  val, sizeof(val)) == ESP_OK) cfg->wheelDiameter_mm = strtof(val, nullptr);
+        if (httpd_query_key_value(query, "base", val, sizeof(val)) == ESP_OK) cfg->wheelBase_mm     = strtof(val, nullptr);
+        if (httpd_query_key_value(query, "tL",   val, sizeof(val)) == ESP_OK) cfg->ticksPerRevLeft  = strtof(val, nullptr);
+        if (httpd_query_key_value(query, "tR",   val, sizeof(val)) == ESP_OK) cfg->ticksPerRevRight = strtof(val, nullptr);
+        if (httpd_query_key_value(query, "invL", val, sizeof(val)) == ESP_OK) cfg->invertLeft       = (atoi(val) != 0);
+        if (httpd_query_key_value(query, "invR", val, sizeof(val)) == ESP_OK) cfg->invertRight      = (atoi(val) != 0);
         return httpd_resp_send(req, "OK", HTTPD_RESP_USE_STRLEN);
     }
     httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid params");

@@ -62,19 +62,19 @@ void RobotController::driveAuto() {
     switch(m_makingAction){
         case 1: //stabilising turn left
         if(abs(actualRightEncoderValue-m_valueBuffer) > 50){
-            m_robot->forward();
-            if(abs(actualRightEncoderValue-m_valueBuffer) > 100){
+        //    m_robot->forward();
+        //    if(abs(actualRightEncoderValue-m_valueBuffer) > 100){
                 m_makingAction = 0;
-            }
+        //    }
         }
         return;
 
         case 2: //stabilising turn right
         if(abs(actualLeftEncoderValue-m_valueBuffer) > 50){
-            m_robot->forward();
-            if(abs(actualLeftEncoderValue-m_valueBuffer) > 100){
+        //    m_robot->forward();
+        //    if(abs(actualLeftEncoderValue-m_valueBuffer) > 100){
                 m_makingAction = 0;
-            }
+        //    }
         }
         return;
 
@@ -97,7 +97,7 @@ void RobotController::driveAuto() {
             m_robot->turnLeft();
             m_valueBuffer = actualRightEncoderValue;
             m_autoModeStep = 1;
-        }else if(abs(actualRightEncoderValue-m_valueBuffer) > 100 && m_autoModeStep == 1){
+        }else if(abs(actualRightEncoderValue-m_valueBuffer) > 300 && m_autoModeStep == 1){
             m_makingAction = 0;
             m_autoModeStep = 0;
         }
@@ -108,7 +108,7 @@ void RobotController::driveAuto() {
             m_robot->turnRight();
             m_valueBuffer = actualLeftEncoderValue;
             m_autoModeStep = 1;
-        } else if(abs(actualLeftEncoderValue-m_valueBuffer) > 100 && m_autoModeStep == 1){
+        } else if(abs(actualLeftEncoderValue-m_valueBuffer) > 300 && m_autoModeStep == 1){
             m_makingAction = 0;
             m_autoModeStep = 0;
         }
@@ -129,40 +129,81 @@ void RobotController::driveAuto() {
         //NO OBSTACLE, NO MANOUVERS - CAN DRIVE
         if(dRight > hardDist+100 && m_foundWall == 2){
             //LOST RIGHT WALL
+            if(m_robot->speed > 0.3){
+                m_previousSpeed = m_robot->speed;
+                m_robot->speed = 0.3;
+                m_robot->uploadSpeed();
+            }
             m_valueBuffer = actualRightEncoderValue;
             m_robot->turnLeft();
             m_makingAction = 7;
         }else if(dRight > hardDist+100 && m_foundWall == 1){
             //LOST RIGHT WALL
+            if(m_robot->speed > 0.3){
+                m_previousSpeed = m_robot->speed;
+                m_robot->speed = 0.3;
+                m_robot->uploadSpeed();
+            }
             m_valueBuffer = actualLeftEncoderValue;
             m_robot->turnRight();
             m_makingAction = 8;
-        }else if(dRight > hardDist && dRight < hardDist+100){
+        }else if(dRight > hardDist+90 && dRight < hardDist+100){
             //RIGHT WALL MISSING - NEED TO STABILIZE PATH
             //TURNING RIGHT FOR A LITTLE
+            if(m_robot->speed > 0.3){
+                m_previousSpeed = m_robot->speed;
+                m_robot->speed = 0.3;
+                m_robot->uploadSpeed();
+            }
             m_valueBuffer = actualLeftEncoderValue;
             m_robot->turnRight();
             m_makingAction = 2;
-        }else if(dLeft > hardDist && dLeft < hardDist+100){
+        }else if(dLeft > hardDist+90 && dLeft < hardDist+100){
             //LEFT WALL MISSING - NEED TO STABILIZE PATH
             //TURNING LEFT FOR A LITTLE
+            if(m_robot->speed > 0.3){
+                m_previousSpeed = m_robot->speed;
+                m_robot->speed = 0.3;
+                m_robot->uploadSpeed();
+            }
             m_valueBuffer = actualRightEncoderValue;
             m_robot->turnLeft();
             m_makingAction = 1;
         }else if(dRight < hardDist){
             //TOO CLOSE RIGHT WALL - NEED TO STABILIZE PATH
             //TURNING LEFT FOR A LITTLE
+            if(m_robot->speed > 0.3){
+                m_previousSpeed = m_robot->speed;
+                m_robot->speed = 0.3;
+                m_robot->uploadSpeed();
+            }
             m_valueBuffer = actualRightEncoderValue;
             m_robot->turnLeft();
             m_makingAction = 1;
         }else if(dLeft < hardDist){
             //TOO CLOSE LEFT WALL - NEED TO STABILIZE PATH
             //TURNING RIGHT FOR A LITTLE
+            if(m_robot->speed > 0.3){
+                m_previousSpeed = m_robot->speed;
+                m_robot->speed = 0.3;
+                m_robot->uploadSpeed();
+            }
             m_valueBuffer = actualLeftEncoderValue;
             m_robot->turnRight();
             m_makingAction = 2;
+        }else if(dCenter < slowDist){
+            if(m_robot->speed > 0.3){
+                m_previousSpeed = m_robot->speed;
+                m_robot->speed = 0.3;
+                m_robot->uploadSpeed();
+            }
         }else{
             //NO PROBLEMS
+            if(m_previousSpeed){
+                m_robot->speed = m_previousSpeed;
+                m_robot->uploadSpeed();
+                m_previousSpeed = 0;
+            }
             m_robot->forward();
         }
     }else if((dCenter < hardDist+5  && !m_makingAction) || dBumper !=BUMPER_NONE){
@@ -170,6 +211,11 @@ void RobotController::driveAuto() {
         switch(dBumper){
             case BUMPER_LEFT:
             //OBSTACLE ON LEFT, NEED TO REVERSE, AND TURN RIGHT
+            if(m_robot->speed > 0.3){
+                m_previousSpeed = m_robot->speed;
+                m_robot->speed = 0.3;
+                m_robot->uploadSpeed();
+            }
             if(!m_foundWall){
                 m_foundWall = 2;
             }
@@ -180,6 +226,11 @@ void RobotController::driveAuto() {
 
             case BUMPER_RIGHT:
             //OBSTACLE ON RIGHT, NEED TO REVERSE, AND TURN LEFT
+            if(m_robot->speed > 0.3){
+                m_previousSpeed = m_robot->speed;
+                m_robot->speed = 0.3;
+                m_robot->uploadSpeed();
+            }
             if(!m_foundWall){
                 m_foundWall = 1;
             }
@@ -190,6 +241,11 @@ void RobotController::driveAuto() {
 
             case BUMPER_BOTH:
             //OBSTACLE IN FRONT, NEED TO REVERSE, AND TURN SOMEWHERE
+            if(m_robot->speed > 0.3){
+                m_previousSpeed = m_robot->speed;
+                m_robot->speed = 0.3;
+                m_robot->uploadSpeed();
+            }
             if(!m_foundWall){
                 m_foundWall = 1;
             }
@@ -203,6 +259,11 @@ void RobotController::driveAuto() {
         if(dLeft > hardDist){
             //LEFT WALL MISSING - CAN TURN LEFT
             //ROTATE LEFT
+            if(m_robot->speed > 0.3){
+                m_previousSpeed = m_robot->speed;
+                m_robot->speed = 0.3;
+                m_robot->uploadSpeed();
+            }
             if(!m_foundWall){
                 m_foundWall = 1;
             }
@@ -212,6 +273,11 @@ void RobotController::driveAuto() {
         }else if(dRight > hardDist){
             //RIGHT WALL MISSING - CAN TURN RIGHT
             //ROTATE RIGHT
+            if(m_robot->speed > 0.3){
+                m_previousSpeed = m_robot->speed;
+                m_robot->speed = 0.3;
+                m_robot->uploadSpeed();
+            }
             if(!m_foundWall){
                 m_foundWall = 2;
             }

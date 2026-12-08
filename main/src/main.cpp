@@ -93,7 +93,7 @@ extern "C" void app_main(void)
     robot.initToF(tofBusConfig, tofSensorsConfig);
     robot.initBumper(bumperConfig);
 
-    odometry   = new Odometry(robot.motorLeft, robot.motorRight, odomConfig);
+    odometry   = new Odometry(&robot, &odomConfig);
     collision  = new CollisionManager(robot.bumper, robot.tof);
     controller = new RobotController(&robot, collision);
     spatialMap = new SpatialMap(mapConfig);

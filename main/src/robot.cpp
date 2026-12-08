@@ -105,10 +105,36 @@ void Robot::stop() {
     if (motorRight) motorRight->stop();
 }
 
-uint8_t Robot::stopped() {
-    bool lOff = !motorLeft || !motorLeft->isOn();
-    bool rOff = !motorRight || !motorRight->isOn();
-    return (lOff && rOff) ? 1 : 0;
+uint8_t Robot::currentDirection() {
+    bool lOn = motorLeft->isOn();
+    bool rOn = motorRight->isOn();
+    uint8_t lDirection = motorLeft->direction();
+    uint8_t rDirection = motorRight->direction();
+    if(lOn && rOn){
+        if(lDirection == 0 && rDirection == 0){
+            return 4;
+        }else if(lDirection == 0 && rDirection == 1){
+            return 1;
+        }else if(lDirection == 1 && rDirection == 0){
+            return 2;
+        }else{
+            return 3;
+        }
+    }else if(lOn && !rOn){
+        if(lDirection == 0){
+            return 6;
+        }else{
+            return -1;
+        }
+    }else if(!lOn && rOn){
+        if(rDirection == 1){
+            return 5;
+        }else{
+            return -1;
+        }
+    }else{
+        return 0;
+    }
 }
 
 void Robot::turnLeft() {

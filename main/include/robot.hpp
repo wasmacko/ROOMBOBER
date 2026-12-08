@@ -31,5 +31,5 @@ public:
     void uploadSpeed();
     void start();
     void stop();
-    uint8_t stopped();
+    uint8_t currentDirection(); //0-stopped, 1-forward, 2-backward, 3-rotate left, 4-rotate right, 5-turn left, 6-turn right
 };

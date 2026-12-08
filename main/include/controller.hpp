@@ -53,4 +53,5 @@ private:
     uint8_t m_makingAction = 0; //0-no action, 1-turn left, 2-turn right,3-rotate left, 4-rotate right, 5-backward to left, 6-backward to right
     uint8_t m_foundWall = 0; //1-right wall, 2-left wall
     uint8_t m_autoModeStep = 0; //required to combine backwards and forwards in one sequence
+    double m_previousSpeed = 0.0;
 };
