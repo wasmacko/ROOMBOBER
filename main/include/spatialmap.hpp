@@ -25,7 +25,7 @@ struct __attribute__((packed)) MapRay {
     int16_t y0_mm;
     int16_t x1_mm;
     int16_t y1_mm;
-    uint8_t hit; // 0 = wolny promień, 1 = trafienie ToF, 2 = zderzak
+    uint8_t hit; // 0 = wolny promień, 1 = trafienie ToF, 2 = zderzak, 3 = ścieżka robota
 };
 
 struct SpatialMapConfig {
@@ -60,6 +60,9 @@ private:
     MapRay* m_rays = nullptr;
     size_t  m_rayCount = 0;
     size_t  m_rayCapacity = 0;
+    float   m_lastPathX_mm = 0.0f;
+    float   m_lastPathY_mm = 0.0f;
+    bool    m_hasLastPath  = false;
     void addRayLocked(float x0_mm, float y0_mm, float x1_mm, float y1_mm, uint8_t hit);
 
     SpatialMapConfig m_cfg;

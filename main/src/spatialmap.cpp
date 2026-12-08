@@ -104,6 +104,7 @@ void SpatialMap::allocateLocked(const SpatialMapConfig &cfg) {
         ESP_LOGW(TAG, "PSRAM unavailable for raw rays buffer");
     }
     m_rayCount = 0;
+    m_hasLastPath = false;
 }
 //zapisuje wektor w buforze
 void SpatialMap::addRayLocked(float x0_mm, float y0_mm, float x1_mm, float y1_mm, uint8_t hit) {
@@ -145,6 +146,7 @@ void SpatialMap::clear() {
         std::memset(m_grid, CONF_UNKNOWN, totalBytes);
     }
     m_rayCount = 0;
+    m_hasLastPath = false;
     xSemaphoreGive(m_mutex);
 }
 
@@ -203,7 +205,20 @@ void SpatialMap::castRayLocked(int x0, int y0, int x1, int y1, bool hitEndpoint,
 void SpatialMap::markRobotFootprint(const RobotPose &pose) {
     if (!m_mutex || !m_grid) return;
     xSemaphoreTake(m_mutex, portMAX_DELAY);
-
+    //Zapis ścieżki środka robota, hit = 3, co 15mm
+    if (!m_hasLastPath) {
+        m_lastPathX_mm = pose.x_mm;
+        m_lastPathY_mm = pose.y_mm;
+        m_hasLastPath = true;
+    } else {
+        float dx = pose.x_mm - m_lastPathX_mm;
+        float dy = pose.y_mm - m_lastPathY_mm;
+        if (dx * dx + dy * dy >= 225.0f) { // 15^2 mm^2
+            addRayLocked(m_lastPathX_mm, m_lastPathY_mm, pose.x_mm, pose.y_mm, 3);
+            m_lastPathX_mm = pose.x_mm;
+            m_lastPathY_mm = pose.y_mm;
+        }
+    }
     int cx, cy;
     if (worldToGrid(pose.x_mm, pose.y_mm, cx, cy)) {
         // Oznaczenie obrysu robota jako wolnego miejsca
@@ -540,6 +555,12 @@ bool SpatialMap::loadFromNvs(MapExportMode mode) {
                 m_rayCount = cnt;
                 // Odtworzenie siatki z wczytanych wektorów
                 for (size_t i = 0; i < cnt; i++) {
+                    if (m_rays[i].hit == 3) {
+                        m_lastPathX_mm = m_rays[i].x1_mm;
+                        m_lastPathY_mm = m_rays[i].y1_mm;
+                        m_hasLastPath = true;
+                        continue;
+                    }
                     int gx0, gy0, gx1, gy1;
                     worldToGrid(m_rays[i].x0_mm, m_rays[i].y0_mm, gx0, gy0);
                     worldToGrid(m_rays[i].x1_mm, m_rays[i].y1_mm, gx1, gy1);
